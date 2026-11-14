@@ -1,0 +1,18 @@
+ backend/main.py               |   23 [32m+[m[31m-[m
+ frontend/.gitignore           |   24 [32m+[m
+ frontend/README.md            |   16 [32m+[m
+ frontend/eslint.config.js     |   21 [32m+[m
+ frontend/index.html           |   13 [32m+[m
+ frontend/package-lock.json    | 2447 [32m+++++++++++++++++++++++++++++++++++++++++[m
+ frontend/package.json         |   27 [32m+[m
+ frontend/public/favicon.svg   |    1 [32m+[m
+ frontend/public/icons.svg     |   24 [32m+[m
+ frontend/src/App.css          | 1577 [32m++++++++++++++++++++++++++[m
+ frontend/src/App.jsx          | 1321 [32m++++++++++++++++++++++[m
+ frontend/src/assets/hero.png  |  Bin [31m0[m -> [32m13057[m bytes
+ frontend/src/assets/react.svg |    1 [32m+[m
+ frontend/src/assets/vite.svg  |    1 [32m+[m
+ frontend/src/index.css        |   14 [32m+[m
+ frontend/src/main.jsx         |   10 [32m+[m
+ frontend/vite.config.js       |    7 [32m+[m
+ 17 files changed, 5523 insertions(+), 4 deletions(-)

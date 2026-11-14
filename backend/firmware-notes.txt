@@ -1,0 +1,29 @@
+FIRMWARE RELEASE NOTES
+=====================
+
+Version: v1.1.0
+Previous Version: v1.0.0
+Vehicle: CAR-001
+
+NEW FEATURES
+------------
+- Faster location transmission
+- More frequent location updates
+- Improved GPS precision
+- Faster telemetry response
+
+BEFORE -> AFTER
+---------------
+Location transmission: 7 ms -> 2 ms
+Location update interval: 5 sec -> 2 sec
+GPS accuracy error: +/-10 m -> +/-5 m
+Telemetry response: 7 ms -> 2 ms
+
+FIXES
+-----
+- Improved connectivity stability
+- Refined telemetry handling
+
+NOTE
+----
+Performance values are simulated demo data, not measurements from a production vehicle.
