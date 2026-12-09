@@ -1,90 +1,7 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import "./App.css";
 
 const CHECKSUM = "8f3a91c2e7b14d6a92fc01a9c92a";
-
-const API_BASE = "http://127.0.0.1:8000";
-const MAX_STATUS_POLLS = 60;
-
-/* Demo scenarios. `value` is sent to the backend as `failure_scenario`. */
-const SCENARIOS = [
-  { value: "none", label: "Normal OTA Update", hint: "Download, checksum verification, installation and success." },
-  { value: "network", label: "Network Failure", hint: "Connection is lost while the firmware downloads." },
-  { value: "low_battery", label: "Low Battery", hint: "Update is rejected at the preflight check." },
-  { value: "storage", label: "Storage Failure", hint: "Not enough storage space after the download." },
-  { value: "checksum", label: "Checksum Mismatch", hint: "Checksum verification deliberately fails." },
-  { value: "compatibility", label: "Compatibility Failure", hint: "Firmware is incompatible with the vehicle." },
-  { value: "installation", label: "Installation Failure", hint: "Installation fails after successful verification." },
-];
-
-/* Which step is shown as failed for each scenario (display only; the result comes from the backend). */
-const FAILURE_STAGE = {
-  network: "download",
-  storage: "download",
-  low_battery: "preflight",
-  compatibility: "preflight",
-  checksum: "verify",
-  installation: "install",
-};
-
-const FAILURE_HEADLINES = {
-  network: "Network failure",
-  low_battery: "Update rejected: low battery",
-  storage: "Insufficient storage",
-  checksum: "Verification failed",
-  compatibility: "Incompatible firmware",
-  installation: "Installation failed",
-};
-
-const FAILURE_TITLES = {
-  network: "Download aborted",
-  low_battery: "Update rejected",
-  storage: "Installation blocked",
-  checksum: "Installation blocked",
-  compatibility: "Update rejected",
-  installation: "Installation failed",
-};
-
-/* Survives leaving/returning to the OTA page, so two OTA runs can never overlap. */
-let otaRequestInFlight = false;
-
-/* Highest backend event id, or null if the event API is unreachable. */
-async function getLatestEventId() {
-  try {
-    const response = await fetch(`${API_BASE}/api/events`);
-    if (!response.ok) return null;
-    const events = await response.json();
-    return events.length ? Math.max(...events.map((event) => event.id)) : 0;
-  } catch (error) {
-    console.error("Could not read backend events:", error);
-    return null;
-  }
-}
-
-/*
-  The status API returns only "Failed". The backend writes the failure reason to the
-  event log just after committing the status, so retry briefly until it appears.
-*/
-async function fetchFailureReason(baselineEventId) {
-  if (baselineEventId === null) return "";
-
-  for (let attempt = 0; attempt < 4; attempt += 1) {
-    try {
-      const response = await fetch(`${API_BASE}/api/events`);
-      if (response.ok) {
-        const events = await response.json();
-        const failures = events
-          .filter((event) => event.id > baselineEventId && event.status === "Failed")
-          .sort((a, b) => a.id - b.id);
-        if (failures.length > 0) return failures[0].event;
-      }
-    } catch (error) {
-      console.error("Could not read backend events:", error);
-    }
-    await new Promise((resolve) => setTimeout(resolve, 500));
-  }
-  return "";
-}
 
 /* =========================
    ICONS
@@ -188,14 +105,53 @@ function Ring({ value, size = 220, stroke = 12, tone = "accent", spin = false, c
 ========================= */
 
 const NAV_ITEMS = [
+  { page: "Home", icon: "house" },
   { page: "Dashboard", icon: "dashboard" },
-  { page: "OTA Update", icon: "update" },
-  { page: "Event Logs", icon: "logs" },
-  { page: "Vehicle", icon: "car" },
 ];
 
+/* =========================
+   INTRO SPLASH (plays on every page load)
+========================= */
+
+function IntroSplash() {
+  const [phase, setPhase] = useState("show"); // show -> exit -> gone
+
+  useEffect(() => {
+    const exitTimer = setTimeout(() => setPhase("exit"), 2300);
+    const goneTimer = setTimeout(() => setPhase("gone"), 3200);
+    return () => {
+      clearTimeout(exitTimer);
+      clearTimeout(goneTimer);
+    };
+  }, []);
+
+  if (phase === "gone") return null;
+
+  return (
+    <div
+      className={`intro-splash ${phase === "exit" ? "exit" : ""}`}
+      onClick={() => setPhase("exit")}
+      aria-hidden="true"
+    >
+      <div className="intro-curtain top"></div>
+      <div className="intro-curtain bottom"></div>
+
+      <div className="intro-center">
+        <div className="intro-glow"></div>
+        <div className="intro-logo-wrap">
+          <img className="intro-logo" src="/ota-logo.png" alt="" />
+        </div>
+        <div className="intro-bar"><span></span></div>
+        <p className="intro-status">
+          Initializing vehicle link<span className="intro-dots"></span>
+        </p>
+      </div>
+    </div>
+  );
+}
+
 function App() {
-  const [activePage, setActivePage] = useState("Dashboard");
+  const [activePage, setActivePage] = useState("Home");
   const [firmwareVersion, setFirmwareVersion] = useState("v1.0.0");
   const [availableVersion, setAvailableVersion] = useState("v1.1.0");
 
@@ -236,17 +192,11 @@ function App() {
 
   return (
     <div className="app">
+      <IntroSplash />
       {/* SIDEBAR / BOTTOM BAR */}
       <aside className="sidebar">
         <div className="brand">
-          <div className="brand-icon">
-            <Icon name="bolt" size={20} />
-          </div>
-
-          <div>
-            <h2>OTA Simulator</h2>
-            <p>Telematics & Connectivity</p>
-          </div>
+          <img className="brand-logo" src="/ota-logo.png" alt="OTA Simulator — Telematics & Connectivity" />
         </div>
 
         <nav className="navigation">
@@ -262,36 +212,31 @@ function App() {
           ))}
         </nav>
 
-        <div className="sidebar-footer">
-          <div className="server-status">
-            <span className="status-dot"></span>
-            <span>Server connected</span>
-          </div>
-
-          <p>OTA Simulator v1.0</p>
+        <div className="sidebar-vehicle-status">
+          <span className="status-dot"></span>
+          <div><small>ACTIVE VEHICLE</small><strong>CAR-001</strong></div>
         </div>
+
+        {activePage !== "Home" && activePage !== "Dashboard" && (
+          <div className="sidebar-footer">
+            <div className="server-status"><span className="status-dot"></span><span>Server connected</span></div>
+            <p>OTA Simulator v1.0</p>
+          </div>
+        )}
       </aside>
 
       {/* MAIN */}
       <main className="main">
-        <header className="topbar">
-          <div>
-            <p className="top-label">OTA telematics system</p>
-            <h1>{activePage}</h1>
-          </div>
+        {activePage !== "Home" && activePage !== "Dashboard" && (
+          <header className="topbar">
+            <div><p className="top-label">OTA telematics system</p><h1>{activePage}</h1></div>
+            <div className="vehicle-status"><span className="status-dot"></span><div><small>Active vehicle</small><strong>CAR-001</strong></div></div>
+          </header>
+        )}
 
-          <div className="vehicle-status">
-            <span className="status-dot"></span>
-
-            <div>
-              <small>Active vehicle</small>
-              <strong>CAR-001</strong>
-            </div>
-          </div>
-        </header>
-
-        {activePage === "Dashboard" && (
+        {(activePage === "Home" || activePage === "Dashboard") && (
           <Dashboard
+            homeOnly={activePage === "Home"}
             firmwareVersion={firmwareVersion}
             availableVersion={availableVersion}
             eventLogs={eventLogs}
@@ -314,6 +259,10 @@ function App() {
 
         {activePage === "Event Logs" && <EventLogs />}
 
+        {activePage === "OTA Analytics" && (
+          <OTAAnalytics otaHistory={otaHistory} firmwareVersion={firmwareVersion} />
+        )}
+
         {activePage === "Vehicle" && (
           <Vehicle
             firmwareVersion={firmwareVersion}
@@ -329,167 +278,121 @@ function App() {
    DASHBOARD
 ========================= */
 
-function Dashboard({ firmwareVersion, availableVersion, eventLogs, otaHistory, goTo }) {
+function Dashboard({ homeOnly = false, firmwareVersion, availableVersion, eventLogs, otaHistory, goTo }) {
   const lastUpdate = otaHistory.find((record) => record.result === "Success");
   const latestAttempt = otaHistory[0];
+  const shelfRef = useRef(null);
+
+  const moveShelf = (direction) => {
+    if (!shelfRef.current) return;
+    shelfRef.current.scrollBy({ left: direction * 330, behavior: "smooth" });
+  };
+
+  const dashboardCards = [
+    {
+      number: "01", eyebrow: "FIRMWARE CONTROL", title: "OTA Updates",
+      description: availableVersion ? `Firmware ${availableVersion} is ready to deploy.` : `CAR-001 is running ${firmwareVersion}.`,
+      value: availableVersion || firmwareVersion, status: availableVersion ? "UPDATE AVAILABLE" : "UP TO DATE",
+      icon: "update", action: "Open OTA Updates", page: "OTA Update", tone: "red",
+    },
+    {
+      number: "02", eyebrow: "SYSTEM ACTIVITY", title: "Event Logs",
+      description: `${eventLogs.length} recent dashboard events and system activity.`,
+      value: `${eventLogs.length} events`, status: "ACTIVITY MONITOR", icon: "logs", action: "View event logs", page: "Event Logs", tone: "blue",
+    },
+    {
+      number: "03", eyebrow: "SOFTWARE INSIGHTS", title: "OTA Analytics",
+      description: "Review firmware impact, update success and failure history.",
+      value: firmwareVersion, status: "RELEASE INSIGHTS", icon: "signal", action: "Explore analytics", page: "OTA Analytics", tone: "green",
+    },
+    {
+      number: "04", eyebrow: "VEHICLE HEALTH", title: "Vehicle",
+      description: "View vehicle identity, connection and installed firmware.",
+      value: "CAR-001", status: "CONNECTED", icon: "car", action: "View vehicle", page: "Vehicle", tone: "purple",
+    },
+    {
+      number: "05", eyebrow: "PERFORMANCE & CONNECTIVITY", title: "OTA Performance & Telematics",
+      description: "Explore simulated firmware performance metrics and telematics link status.",
+      value: "4G · Connected", status: "TELEMATICS LINK", icon: "bolt", action: "View performance", page: "OTA Analytics", tone: "amber",
+    },
+  ];
 
   return (
-    <div className="page">
-      {/* HERO */}
-      <section className="hero">
-        <div className="hero-car-art" aria-hidden="true">
-          <img src="/vehicle-hero.svg" alt="" />
-          <div className="hero-car-shade"></div>
-        </div>
-        <div className="hero-copy">
-          <div className="connected-badge">
-            <span></span>
-            Connected
+    <div className="page netflix-dashboard">
+      {homeOnly && (
+      <section className="nd-featured">
+        <div className="nd-featured-copy">
+          <div className="nd-kicker"><span className="nd-live-dot" /> SDV CONTROL CENTER <span className="nd-kicker-divider">/</span> CAR-001</div>
+          <p className="nd-featured-label">FEATURED VEHICLE</p>
+          <h2>Software that<br /><span>moves you forward.</span></h2>
+          <p className="nd-featured-description">Manage vehicle firmware, monitor connectivity and explore the impact of software updates from one control center.</p>
+          <div className="nd-featured-meta">
+            <span><small>INSTALLED FIRMWARE</small><strong>{firmwareVersion}</strong></span>
+            <span><small>{availableVersion ? "AVAILABLE RELEASE" : "UPDATE STATUS"}</small><strong>{availableVersion || "Up to date"}</strong></span>
+            <span><small>LAST SUCCESSFUL OTA</small><strong>{lastUpdate ? lastUpdate.version : "No update yet"}</strong></span>
           </div>
-
-          <h2>CAR-001</h2>
-          <p className="description">
-            Monitor firmware updates, verification and vehicle connectivity.
-          </p>
-
-          <div className="hero-meta">
-            <div>
-              <small>Firmware</small>
-              <strong>{firmwareVersion}</strong>
-            </div>
-            <div>
-              <small>Update</small>
-              <strong>{availableVersion || "Up to date"}</strong>
-            </div>
+          <div className="nd-featured-actions">
+            <button className="nd-primary-action" onClick={() => goTo(availableVersion ? "OTA Update" : "OTA Analytics")}><Icon name={availableVersion ? "update" : "signal"} size={17} /> {availableVersion ? "Start an update" : "Explore analytics"}</button>
+            <button className="nd-secondary-action" onClick={() => goTo("Vehicle")}>Vehicle details <Icon name="arrow" size={15} /></button>
           </div>
-
-          {availableVersion ? (
-            <button className="primary-button" onClick={() => goTo("OTA Update")}>
-              Update to {availableVersion}
-              <Icon name="arrow" size={16} />
-            </button>
-          ) : (
-            <p className="hero-note">Your vehicle is running the latest firmware.</p>
-          )}
         </div>
-
-        <div className="hero-ring">
-          <Ring value={82} size={230} stroke={14}>
-            <div className="ring-value">
-              82<span>%</span>
-            </div>
-            <div className="ring-caption">Battery</div>
-          </Ring>
-        </div>
-
-        <div className="hero-telemetry">
-          <Telemetry icon="range" label="Range" value="214 km" />
-          <Telemetry icon="signal" label="Signal" value="4G strong" />
-          <Telemetry icon="thermo" label="Battery temp" value="31 °C" />
+        <div className="nd-featured-art" aria-hidden="true">
+          <div className="nd-art-orbit nd-orbit-one" /><div className="nd-art-orbit nd-orbit-two" />
+          <div className="nd-art-glow" />
+          <img src="/vehicle-hero.svg" alt="" onError={(event) => { event.currentTarget.style.display = "none"; }} />
+          <div className="nd-art-chip"><span className="nd-live-dot" /><div><small>VEHICLE LINK</small><strong>Connected</strong></div></div>
+          <div className="nd-art-version"><Icon name="chip" size={17} /><span><small>FIRMWARE</small><strong>{firmwareVersion}</strong></span></div>
         </div>
       </section>
+      )}
 
-      {/* STAT CARDS */}
-      <section className="stats-grid">
-        <StatCard icon="chip" title="Current firmware" value={firmwareVersion} subtitle="Installed" />
-
-        <StatCard
-          icon="download"
-          title="Available update"
-          value={availableVersion || "Up to date"}
-          subtitle={availableVersion ? "New firmware" : "No update available"}
-          highlight={Boolean(availableVersion)}
-        />
-
-        <StatCard icon="car" title="Vehicle status" value="Ready" subtitle="Waiting for update" />
-
-        <StatCard
-          icon="clock"
-          title="Last update"
-          value={lastUpdate ? lastUpdate.version : "None yet"}
-          subtitle={lastUpdate ? lastUpdate.time : "No successful updates yet"}
-        />
-      </section>
-
-      {/* CONTENT */}
-      <section className="dashboard-grid">
-        <div className="card">
-          <div className="card-header">
-            <div>
-              <p className="section-label">Firmware</p>
-              <h3>Latest OTA update</h3>
-            </div>
-
-            <span className={`available-badge ${availableVersion ? "" : "muted"}`}>
-              {availableVersion ? "Available" : "Installed"}
-            </span>
-          </div>
-
-          <div className="firmware-version">
-            <span>{availableVersion || firmwareVersion}</span>
-            <small>Firmware release</small>
-          </div>
-
-         <div className="checksum-box">
-  <p>
-    <Icon name="shield" size={14} />
-    SHA-256 checksum
-  </p>
-  <code>{CHECKSUM}</code>
-</div>
-
-{latestAttempt && (
-  <div className="checksum-box">
-    <p>Latest OTA attempt</p>
-
-    <strong style={{ display: "block" }}>
-      {latestAttempt.version} — {latestAttempt.result}
-    </strong>
-
-    {latestAttempt.reason && (
-      <small style={{ display: "block", marginTop: "6px" }}>
-        {latestAttempt.reason}
-      </small>
-    )}
-
-    <small style={{ display: "block", marginTop: "6px" }}>
-      {latestAttempt.time}
-    </small>
-  </div>
-)}
-
-          {availableVersion && (
-            <button className="primary-button" onClick={() => goTo("OTA Update")}>
-              Push update
-              <Icon name="arrow" size={16} />
-            </button>
-          )}
-        </div>
-
-        <div className="card">
-          <div className="card-header">
-            <div>
-              <p className="section-label">Activity</p>
-              <h3>Recent events</h3>
-            </div>
-
-            <button className="link-button" onClick={() => goTo("Event Logs")}>
-              View all
-            </button>
-          </div>
-
-          <div className="events">
-            {eventLogs.slice(0, 5).map((log, index) => (
-              <Event
-                key={`${log.time}-${index}`}
-                title={log.event}
-                time={log.time}
-                type={log.status.toLowerCase()}
-              />
-            ))}
+      {!homeOnly && <>
+      <section className="nd-shelf-section">
+        <div className="nd-shelf-heading">
+          <div><p className="nd-section-kicker">YOUR SDV WORKSPACE</p><h3>Explore your vehicle <span>›</span></h3><p>Four core sections plus one performance overview.</p></div>
+          <div className="nd-shelf-controls">
+            <button aria-label="Scroll cards left" onClick={() => moveShelf(-1)}><Icon name="arrow" size={17} /></button>
+            <button aria-label="Scroll cards right" onClick={() => moveShelf(1)}><Icon name="arrow" size={17} /></button>
           </div>
         </div>
+        <div className="nd-card-shelf" ref={shelfRef}>
+          {dashboardCards.map((card) => (
+            <article className={`nd-feature-card nd-tone-${card.tone}`} key={card.number}>
+              <div className="nd-card-art">
+                <div className="nd-card-number">{card.number}</div>
+                <div className="nd-card-symbol"><Icon name={card.icon} size={31} /></div>
+                <div className="nd-card-art-lines" />
+                <span className="nd-card-status"><span />{card.status}</span>
+              </div>
+              <div className="nd-card-content">
+                <p className="nd-card-eyebrow">{card.eyebrow}</p>
+                <h4>{card.title}</h4>
+                <p className="nd-card-description">{card.description}</p>
+                <div className="nd-card-bottom"><strong>{card.value}</strong><button onClick={() => goTo(card.page)}>{card.action}<Icon name="arrow" size={14} /></button></div>
+              </div>
+            </article>
+          ))}
+        </div>
+        <div className="nd-swipe-hint"><span /> SWIPE OR SCROLL TO EXPLORE <span /></div>
       </section>
+
+      <section className="nd-lower-grid">
+        <div className="nd-lower-panel">
+          <div className="nd-panel-heading"><div><p className="nd-section-kicker">LATEST ACTIVITY</p><h3>Recent events</h3></div><button onClick={() => goTo("Event Logs")}>View all <Icon name="arrow" size={14} /></button></div>
+          {eventLogs.slice(0, 4).map((log, index) => (
+            <div className="nd-event-row" key={`${log.time}-${index}`}><span className={`nd-event-indicator ${String(log.status).toLowerCase()}`} /><div><strong>{log.event}</strong><small>{log.time}</small></div><span className={`nd-event-status ${String(log.status).toLowerCase()}`}>{log.status}</span></div>
+          ))}
+          {eventLogs.length === 0 && <p className="nd-empty">No recent events to show.</p>}
+        </div>
+        <div className="nd-lower-panel nd-update-panel">
+          <p className="nd-section-kicker">DEPLOYMENT SNAPSHOT</p><h3>Firmware at a glance</h3>
+          <div className="nd-version-row"><span className="nd-version-icon"><Icon name="chip" size={18} /></span><div><small>Currently installed</small><strong>{firmwareVersion}</strong></div><span className="nd-installed-pill">INSTALLED</span></div>
+          <div className="nd-version-row"><span className="nd-version-icon"><Icon name="download" size={18} /></span><div><small>Next release</small><strong>{availableVersion || "No update available"}</strong></div><span className={`nd-available-pill ${availableVersion ? "is-ready" : ""}`}>{availableVersion ? "READY" : "CURRENT"}</span></div>
+          {latestAttempt && <div className="nd-last-attempt"><span>Last attempt</span><strong className={latestAttempt.result === "Success" ? "green-text" : latestAttempt.result === "Failed" ? "danger-text" : ""}>{latestAttempt.result} · {latestAttempt.version}</strong><small>{latestAttempt.time}</small></div>}
+          <button className="nd-panel-cta" onClick={() => goTo("OTA Update")}>{availableVersion ? "Review update" : "Open OTA controls"}<Icon name="arrow" size={15} /></button>
+        </div>
+      </section>
+      </>}
     </div>
   );
 }
@@ -560,74 +463,52 @@ function OTAUpdate({
   const [status, setStatus] = useState("ready");
   const [progress, setProgress] = useState(0);
   const [pushedVersion, setPushedVersion] = useState(availableVersion);
+  const [failureScenario, setFailureScenario] = useState("none");
+  const [isRunning, setIsRunning] = useState(false);
+  const [failureReason, setFailureReason] = useState("");
+  const [precheck, setPrecheck] = useState(null);
+  const [precheckLoading, setPrecheckLoading] = useState(false);
+  const [rollbackStatus, setRollbackStatus] = useState("");
+  const [rollbackLoading, setRollbackLoading] = useState(false);
 
   const version = availableVersion || pushedVersion;
-  const [scenario, setScenario] = useState("none");
-  const [failedScenario, setFailedScenario] = useState("none");
-  const [failedStage, setFailedStage] = useState(null);
-  const [failureReason, setFailureReason] = useState("");
-
-  const selectedScenario = SCENARIOS.find((item) => item.value === scenario) || SCENARIOS[0];
-
-  const failUpdate = (versionLabel, reason, stage, scenarioKey) => {
-    setFailedScenario(scenarioKey);
-    setFailedStage(stage);
-    setFailureReason(reason);
-    setStatus("failed");
-    setOtaHistory((previous) => [
-      {
-        id: Date.now(),
-        version: versionLabel,
-        result: "Failed",
-        reason,
-        time: new Date().toLocaleString(),
-      },
-      ...previous,
-    ]);
-    addEvent(reason, "Failed");
-    otaRequestInFlight = false;
-  };
-
-  const startUpdate = async () => {
-    if (otaRequestInFlight) {
-      addEvent("An OTA update is already in progress", "Info");
-      return;
-    }
-    otaRequestInFlight = true;
-
-    const scenarioToRun = scenario;
-    const scenarioLabel = (SCENARIOS.find((item) => item.value === scenarioToRun) || SCENARIOS[0]).label;
-    let firmware = null;
-    const versionLabel = () => (firmware && firmware.version) || availableVersion || pushedVersion || "-";
-
+const startUpdate = async () => {
+    if (isRunning) return;
+    setIsRunning(true);
+    setFailureReason("");
     setPushedVersion(availableVersion);
     setStatus("downloading");
     setProgress(0);
-    setFailedScenario(scenarioToRun);
-    setFailedStage(null);
-    setFailureReason("");
-    addEvent(
-      scenarioToRun === "none" ? "OTA update requested" : `OTA update requested (${scenarioLabel})`,
-      "Info"
-    );
+    addEvent("OTA update requested", "Info");
 
     try {
-      const firmwareResponse = await fetch(`${API_BASE}/api/firmware/latest`);
+      const firmwareResponse = await fetch("http://127.0.0.1:8000/api/firmware/latest");
       if (!firmwareResponse.ok) throw new Error("Failed to fetch firmware details");
-      firmware = await firmwareResponse.json();
-      if (!firmware.version) throw new Error(firmware.error || "No firmware available");
+      const firmware = await firmwareResponse.json();
 
-      // Remember the newest backend event so we can later find only this run's events.
-      const baselineEventId = await getLatestEventId();
+      // Ask the backend to validate vehicle readiness before starting OTA.
+      setPrecheckLoading(true);
+      const precheckResponse = await fetch(
+        `http://127.0.0.1:8000/api/precheck/CAR-001/${encodeURIComponent(firmware.version)}`
+      );
+      if (!precheckResponse.ok) throw new Error("Failed to run pre-update checks");
 
-      const response = await fetch(`${API_BASE}/api/ota/update`, {
+      const precheckData = await precheckResponse.json();
+      setPrecheck(precheckData);
+      setPrecheckLoading(false);
+
+      if (!precheckData.allowed) {
+        throw new Error(precheckData.reason || "Vehicle failed the pre-update checks.");
+      }
+
+      const response = await fetch("http://127.0.0.1:8000/api/ota/update", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           vehicle_id: "CAR-001",
           firmware_version: firmware.version,
           checksum: firmware.checksum,
-          failure_scenario: scenarioToRun,
+          failure_scenario: failureScenario,
         }),
       });
 
@@ -645,34 +526,15 @@ function OTAUpdate({
         Failed: "failed",
       };
 
-      let pollCount = 0;
-
       const pollStatus = async () => {
-        pollCount += 1;
-        if (pollCount > MAX_STATUS_POLLS) {
-          failUpdate(versionLabel(), "OTA status polling timed out", null, scenarioToRun);
-          return;
-        }
-
-        const statusResponse = await fetch(`${API_BASE}/api/ota/status/CAR-001`);
+        const statusResponse = await fetch("http://127.0.0.1:8000/api/ota/status/CAR-001");
         if (!statusResponse.ok) throw new Error("Could not get OTA status");
         const data = await statusResponse.json();
         const nextStatus = statusMap[data.status];
 
         if (!nextStatus) {
-          failUpdate(versionLabel(), `Unknown OTA status: ${data.status}`, null, scenarioToRun);
-          return;
-        }
-
-        if (nextStatus === "failed") {
-          // The status API only says "Failed"; the reason is in the backend event log.
-          const backendReason = await fetchFailureReason(baselineEventId);
-          failUpdate(
-            versionLabel(),
-            backendReason || "OTA update failed. See the Event Logs page for details.",
-            data.status === "Checksum Failed" ? "verify" : FAILURE_STAGE[scenarioToRun] || null,
-            scenarioToRun
-          );
+          setStatus("failed");
+          addEvent("Unknown OTA status", "Error");
           return;
         }
 
@@ -698,35 +560,56 @@ function OTAUpdate({
             ...previous,
           ]);
           addEvent(`Firmware ${firmware.version} installed successfully`, "Success");
-          otaRequestInFlight = false;
+          setIsRunning(false);
+          return;
+        } else if (data.status === "Failed" || data.status === "Checksum Failed") {
+          const messages = {
+            network: "Network connection lost during firmware download.",
+            low_battery: "Update blocked: simulated battery level is below the required threshold.",
+            storage: "Update failed: insufficient storage space for the firmware package.",
+            checksum: "SHA-256 checksum mismatch. Firmware installation blocked.",
+            compatibility: "Update blocked: firmware is incompatible with this vehicle.",
+            installation: "Firmware installation failed. Previous firmware was preserved.",
+          };
+          const reason = messages[failureScenario] || "OTA update failed.";
+          setFailureReason(reason);
+          setOtaHistory((previous) => [
+            { id: Date.now(), version: firmware.version, result: "Failed", reason, time: new Date().toLocaleString() },
+            ...previous,
+          ]);
+          addEvent(reason, "Failed");
+          setIsRunning(false);
+          return;
+        } else {
+          addEvent("OTA update failed", "Failed");
+          setIsRunning(false);
           return;
         }
 
         setTimeout(() => {
           pollStatus().catch((error) => {
-            failUpdate(versionLabel(), error.message, null, scenarioToRun);
+            setStatus("failed");
+            setIsRunning(false);
+            addEvent(error.message, "Error");
           });
         }, 1000);
       };
 
       pollStatus().catch((error) => {
-        failUpdate(versionLabel(), error.message, null, scenarioToRun);
+        setStatus("failed");
+        setIsRunning(false);
+        addEvent(error.message, "Error");
       });
     } catch (error) {
-      failUpdate(versionLabel(), error.message, null, scenarioToRun);
+      setPrecheckLoading(false);
+      setStatus("failed");
+      setFailureReason(error.message);
+      setIsRunning(false);
+      addEvent(error.message, "Error");
     }
   };
 
   const simulateChecksumFailure = () => {
-    if (otaRequestInFlight) {
-      addEvent("An OTA update is already in progress", "Info");
-      return;
-    }
-    otaRequestInFlight = true;
-    setFailedScenario("checksum");
-    setFailedStage("verify");
-    setFailureReason("");
-
     setPushedVersion(availableVersion);
     setStatus("downloading");
     setProgress(0);
@@ -763,7 +646,6 @@ function OTAUpdate({
 
           addEvent("SHA-256 checksum mismatch", "Failed");
           addEvent("Firmware installation blocked", "Failed");
-          otaRequestInFlight = false;
         }, 1500);
       }
     }, 300);
@@ -772,8 +654,36 @@ function OTAUpdate({
   const resetUpdate = () => {
     setStatus("ready");
     setProgress(0);
-    setFailedStage(null);
     setFailureReason("");
+    setPrecheck(null);
+    setPrecheckLoading(false);
+    setIsRunning(false);
+  };
+
+  const rollbackFirmware = async () => {
+    if (rollbackLoading) return;
+    setRollbackLoading(true);
+    setRollbackStatus("");
+    try {
+     const response = await fetch(
+  "http://127.0.0.1:8000/api/ota/rollback/CAR-001",
+  {
+    method: "POST",
+  }
+);
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.detail || result.message || "Rollback failed");
+      const restoredVersion = result.current_firmware || result.firmware_version || result.version || "v1.0.0";
+      setFirmwareVersion(restoredVersion);
+      setAvailableVersion("v1.1.0");
+      setRollbackStatus(`Rollback successful. Vehicle is now running ${restoredVersion}.`);
+      addEvent(`Firmware rollback completed: ${restoredVersion}`, "Success");
+    } catch (error) {
+      setRollbackStatus(error.message || "Rollback failed. Check the backend endpoint.");
+      addEvent(`Rollback error: ${error.message}`, "Error");
+    } finally {
+      setRollbackLoading(false);
+    }
   };
 
   /* ring + step state derived from status */
@@ -795,23 +705,13 @@ function OTAUpdate({
       ? "active"
       : status === "ready"
       ? "pending"
-      : status === "failed"
-      ? failedStage === "download"
-        ? "failed"
-        : ["verify", "install"].includes(failedStage)
-        ? "done"
-        : "blocked"
       : "done";
 
   const verifyState =
     status === "verifying"
       ? "active"
       : status === "failed"
-      ? failedStage === "verify"
-        ? "failed"
-        : failedStage === "install"
-        ? "done"
-        : "blocked"
+      ? "failed"
       : ["verified", "installing", "completed"].includes(status)
       ? "done"
       : "pending";
@@ -822,9 +722,7 @@ function OTAUpdate({
       : status === "completed"
       ? "done"
       : status === "failed"
-      ? failedStage === "install"
-        ? "failed"
-        : "blocked"
+      ? "blocked"
       : "pending";
 
   const steps = [
@@ -840,9 +738,7 @@ function OTAUpdate({
     verified: "Checksum verified",
     installing: "Installing firmware",
     completed: "Update completed",
-    failed:
-      FAILURE_HEADLINES[failedScenario] ||
-      (failedStage === "verify" ? "Verification failed" : "Update failed"),
+    failed: failureScenario === "checksum" ? "Verification failed" : "OTA update failed",
   }[status];
 
   const detail = {
@@ -854,11 +750,7 @@ function OTAUpdate({
     verified: "SHA-256 checksum matches. Firmware is valid.",
     installing: "Updating vehicle firmware. Do not disconnect.",
     completed: `CAR-001 is now running firmware ${firmwareVersion}.`,
-    failed:
-      failureReason ||
-      (failedStage === "verify"
-        ? "The received firmware does not match the expected SHA-256 checksum."
-        : "The OTA update failed."),
+    failed: failureReason || (failureScenario === "checksum" ? "The received firmware does not match the expected SHA-256 checksum." : "The OTA update could not be completed."),
   }[status];
 
   const badge =
@@ -866,7 +758,7 @@ function OTAUpdate({
 
   return (
     <div className="page">
-      <div className="card ota-card">
+      <div className={`card ota-card ota-state-${status}`}>
         <div className="card-header">
           <div>
             <p className="section-label">Firmware deployment</p>
@@ -910,12 +802,12 @@ function OTAUpdate({
               )}
             </Ring>
 
-            <h4 className={status === "failed" ? "danger-text" : ""}>{headline}</h4>
+            <h4 className={status === "failed" ? "danger-text" : ""} aria-live="polite">{headline}</h4>
             <p>{detail}</p>
 
             {status === "failed" && (
               <div className="failure-message">
-                <strong>{FAILURE_TITLES[failedScenario] || "Installation blocked"}</strong>
+                <strong>Installation blocked</strong>
                 <span>Vehicle stays on firmware {firmwareVersion}</span>
               </div>
             )}
@@ -947,39 +839,6 @@ function OTAUpdate({
               <code>{CHECKSUM}</code>
             </div>
 
-            <div className="checksum-box">
-              <p>
-                <Icon name="update" size={14} />
-                Demo scenario
-              </p>
-              <select
-                id="demo-scenario"
-                aria-label="Demo scenario"
-                value={scenario}
-                onChange={(event) => setScenario(event.target.value)}
-                disabled={status !== "ready" || !availableVersion}
-                style={{
-                  width: "100%",
-                  marginTop: "8px",
-                  padding: "10px 12px",
-                  borderRadius: "10px",
-                  border: "1px solid rgba(255, 255, 255, 0.18)",
-                  background: "#111827",
-                  color: "#f3f4f6",
-                  fontSize: "0.95rem",
-                  cursor: status === "ready" && availableVersion ? "pointer" : "not-allowed",
-                  opacity: status === "ready" && availableVersion ? 1 : 0.6,
-                }}
-              >
-                {SCENARIOS.map((item) => (
-                  <option key={item.value} value={item.value} style={{ background: "#111827", color: "#f3f4f6" }}>
-                    {item.label}
-                  </option>
-                ))}
-              </select>
-              <small style={{ display: "block", marginTop: "6px" }}>{selectedScenario.hint}</small>
-            </div>
-
             <ol className="steps">
               {steps.map((step) => (
                 <li key={step.key} className={`step ${step.state}`}>
@@ -1000,15 +859,70 @@ function OTAUpdate({
               ))}
             </ol>
 
+            <div className="checksum-box" style={{ marginTop: "18px" }}>
+              <p><Icon name="shield" size={14} /> Pre-update checks</p>
+              {precheckLoading ? (
+                <small>Checking vehicle readiness...</small>
+              ) : precheck ? (
+                <div style={{ display: "grid", gap: "6px" }}>
+                  {[
+                    ["Battery", precheck.checks?.battery],
+                    ["Network", precheck.checks?.network],
+                    ["Storage", precheck.checks?.storage],
+                    ["Compatibility", precheck.checks?.compatibility],
+                  ].map(([label, passed]) => (
+                    <div key={label} style={{ display: "flex", justifyContent: "space-between", gap: "12px" }}>
+                      <span>{label}</span>
+                      <strong className={passed ? "green-text" : "danger-text"}>
+                        {passed ? "Passed" : "Failed"}
+                      </strong>
+                    </div>
+                  ))}
+                  <strong className={precheck.allowed ? "green-text" : "danger-text"}>
+                    {precheck.allowed ? "Vehicle ready for OTA" : "Update blocked"}
+                  </strong>
+                </div>
+              ) : (
+                <small>Checks run automatically before each OTA update.</small>
+              )}
+            </div>
+
+            <div className="scenario-control" style={{ margin: "18px 0", display: "grid", gap: "8px" }}>
+              <label htmlFor="failure-scenario"><strong>Demo scenario</strong></label>
+              <select
+                id="failure-scenario"
+                value={failureScenario}
+                onChange={(event) => setFailureScenario(event.target.value)}
+                disabled={isRunning || status !== "ready"}
+                style={{
+                  padding: "10px 12px",
+                  borderRadius: "8px",
+                  border: "1px solid #34353b",
+                  backgroundColor: "#15161a",
+                  color: "#f5f5f5",
+                  colorScheme: "dark",
+                  width: "100%",
+                }}
+              >
+                <option value="none">Normal OTA update</option>
+                <option value="network">Network failure</option>
+                <option value="low_battery">Low battery</option>
+                <option value="storage">Storage failure</option>
+                <option value="checksum">Checksum mismatch</option>
+                <option value="compatibility">Compatibility failure</option>
+                <option value="installation">Installation failure</option>
+              </select>
+            </div>
+
             <div className="ota-actions">
               {status === "ready" && availableVersion && (
                 <>
-                  <button className="primary-button" onClick={startUpdate}>
+                  <button className="primary-button" onClick={startUpdate} disabled={isRunning}>
                     Start OTA update
                     <Icon name="arrow" size={16} />
                   </button>
 
-                  <button className="danger-button" onClick={simulateChecksumFailure}>
+                  <button className="danger-button" onClick={simulateChecksumFailure} disabled={isRunning}>
                     Simulate checksum failure
                   </button>
                 </>
@@ -1053,13 +967,676 @@ function OTAUpdate({
               <div className="log-row" key={record.id}>
                 <span>{record.time}</span>
                 <strong>{record.version}</strong>
-                <span className={`chip ${record.result.toLowerCase()}`} title={record.reason || ""}>{record.result}</span>
+                <span className={`chip ${record.result.toLowerCase()}`}>{record.result}</span>
               </div>
             ))}
           </div>
         )}
       </div>
+
+      {/* FIRMWARE ROLLBACK */}
+      <div className="card" style={{ marginTop: "18px" }}>
+        <div className="card-header">
+          <div>
+            <p className="section-label">Recovery</p>
+            <h3>Firmware rollback</h3>
+          </div>
+          <span className="available-badge muted">Previous version: v1.0.0</span>
+        </div>
+        <p className="description">
+          Restore the previous firmware if the current update causes issues.
+        </p>
+        <div className="ota-actions" style={{ marginTop: "14px" }}>
+          <button
+            className="danger-button"
+            onClick={rollbackFirmware}
+            disabled={rollbackLoading}
+          >
+            {rollbackLoading ? "Rolling back..." : "Rollback to previous firmware"}
+          </button>
+        </div>
+        {rollbackStatus && (
+          <p className={rollbackStatus.startsWith("Rollback successful") ? "green-text" : "danger-text"}
+             style={{ marginTop: "12px" }}>
+            {rollbackStatus}
+          </p>
+        )}
+      </div>
     </div>
+  );
+}
+
+
+
+/* =========================
+   OTA ANALYTICS
+========================= */
+function OTAAnalytics({ otaHistory, firmwareVersion }) {
+  const [showFirmwareNotes, setShowFirmwareNotes] = useState(false);
+  const [firmwareNotes, setFirmwareNotes] = useState("");
+  const total = otaHistory.length;
+  const successful = otaHistory.filter(
+    (r) => r.result === "Success"
+  ).length;
+  const failed = otaHistory.filter(
+    (r) => r.result === "Failed"
+  ).length;
+  const successRate = total
+    ? Math.round((successful / total) * 100)
+    : 0;
+
+  // Simulated release profile for demonstration.
+  // Replace these values with measured/backend data when available.
+  const releases = {
+    "v1.0.0": {
+      name: "Initial release",
+      summary: "Baseline firmware for the OTA simulator.",
+      features: [
+        "Initial vehicle connectivity",
+        "Baseline location reporting",
+        "Standard telemetry processing",
+      ],
+      fixes: ["Initial stable baseline"],
+      metrics: [],
+    },
+    "v1.1.0": {
+      name: "Connectivity & telemetry improvements",
+      summary:
+        "Demonstrates improved location reporting and telemetry responsiveness.",
+      features: [
+        "Faster location transmission",
+        "More frequent location updates",
+        "Improved GPS precision",
+        "Faster telemetry response",
+      ],
+      fixes: [
+        "Improved connectivity stability",
+        "Refined telemetry handling",
+      ],
+      metrics: [
+        {
+          name: "Location transmission",
+          before: 7,
+          after: 2,
+          unit: "ms",
+          lowerIsBetter: true,
+        },
+        {
+          name: "Location update interval",
+          before: 5,
+          after: 2,
+          unit: "sec",
+          lowerIsBetter: true,
+        },
+        {
+          name: "GPS accuracy error",
+          before: 10,
+          after: 5,
+          unit: "m",
+          prefix: "±",
+          lowerIsBetter: true,
+        },
+        {
+          name: "Telemetry response",
+          before: 7,
+          after: 2,
+          unit: "ms",
+          lowerIsBetter: true,
+        },
+      ],
+    },
+  };
+
+  const release = releases[firmwareVersion];
+
+  const latestSuccess = otaHistory.find(
+    (r) => r.result === "Success"
+  );
+
+  const previousVersion =
+    latestSuccess?.previousVersion ||
+    (firmwareVersion === "v1.1.0" ? "v1.0.0" : null);
+
+  const failureCounts = otaHistory
+    .filter((r) => r.result === "Failed")
+    .reduce((counts, record) => {
+      const reason = record.reason || "Unspecified";
+      counts[reason] = (counts[reason] || 0) + 1;
+      return counts;
+    }, {});
+
+  const failureReasons = Object.entries(failureCounts).sort(
+    (a, b) => b[1] - a[1]
+  );
+
+  const versions = otaHistory.reduce((counts, record) => {
+    const version = record.version || "Unknown";
+    counts[version] = (counts[version] || 0) + 1;
+    return counts;
+  }, {});
+
+  const versionRows = Object.entries(versions).sort(
+    (a, b) => b[1] - a[1]
+  );
+
+  const maxFailure = Math.max(
+    1,
+    ...failureReasons.map(([, count]) => count)
+  );
+  const maxVersion = Math.max(
+    1,
+    ...versionRows.map(([, count]) => count)
+  );
+
+  const panelStyle = {
+    padding: "18px",
+    border: "1px solid var(--border, #292a30)",
+    borderRadius: "14px",
+    background: "var(--surface, #0b0b0e)",
+  };
+
+  const labelStyle = {
+    color: "var(--muted, #8c8d98)",
+    fontSize: "12px",
+    marginBottom: "8px",
+  };
+
+  const metricValue = (value, metric) =>
+    `${metric.prefix || ""}${value} ${metric.unit}`;
+
+  return (
+    <section className="analytics-page ota-analytics-redesign">
+      {/* PAGE HEADER */}
+      <div className="analytics-intro">
+        <div>
+          <p className="section-label">Vehicle software intelligence</p>
+          <h2>OTA Analytics</h2>
+          <p className="description">
+            Firmware impact, update integrity and vehicle software history.
+          </p>
+        </div>
+        <span className="available-badge muted">CAR-001</span>
+      </div>
+
+      {/* FIRMWARE IMPACT REPORT */}
+      <div className="card analytics-card ota-impact-card" style={{ marginBottom: 18 }}>
+        <div className="card-header">
+          <div>
+            <p className="section-label">Firmware intelligence</p>
+            <h3>Firmware impact report</h3>
+            <p className="description">
+              {release
+                ? release.summary
+                : `No release notes configured for ${firmwareVersion}.`}
+            </p>
+          </div>
+          <span
+            className={`available-badge ${
+              release ? "success" : "muted"
+            }`}
+          >
+            {firmwareVersion} installed
+          </span>
+        </div>
+
+        <div className="ota-version-journey"
+          style={{
+            ...panelStyle,
+            display: "grid",
+            gridTemplateColumns: "1fr auto 1fr",
+            alignItems: "center",
+            gap: 16,
+            marginTop: 18,
+          }}
+        >
+          <div>
+            <p style={labelStyle}>Previous firmware</p>
+            <h2 style={{ margin: 0 }}>
+              {previousVersion || "Baseline"}
+            </h2>
+          </div>
+
+          <Icon name="arrow" size={24} />
+
+          <div>
+            <p style={labelStyle}>Installed firmware</p>
+            <h2 className="green-text" style={{ margin: 0 }}>
+              {firmwareVersion}
+            </h2>
+          </div>
+        </div>
+
+        {release ? (
+          <>
+            <div className="ota-performance-section" style={{ marginTop: 24 }}>
+              <p className="section-label">01 / Performance comparison</p>
+              <h3 style={{ marginBottom: 14 }}>
+                Before vs. after firmware update
+              </h3>
+
+              {release.metrics.length ? (
+                <div className="ota-metrics-grid"
+                  style={{
+                    display: "grid",
+                    gridTemplateColumns:
+                      "repeat(auto-fit, minmax(230px, 1fr))",
+                    gap: 14,
+                  }}
+                >
+                  {release.metrics.map((metric) => {
+                    const improvement =
+                      ((metric.before - metric.after) /
+                        metric.before) *
+                      100;
+
+                    const isImproved = metric.lowerIsBetter
+                      ? metric.after < metric.before
+                      : metric.after > metric.before;
+
+                    return (
+                      <div
+                        key={metric.name}
+                        className="stat-card highlight"
+                        style={{ padding: 18 }}
+                      >
+                        <p style={labelStyle}>{metric.name}</p>
+
+                        <h3 style={{ margin: "8px 0" }}>
+                          {metricValue(metric.after, metric)}
+                        </h3>
+
+                        <p style={labelStyle}>
+                          Previous: {metricValue(metric.before, metric)}
+                        </p>
+
+                        <div
+                          style={{
+                            height: 7,
+                            background: "#292a30",
+                            borderRadius: 8,
+                            overflow: "hidden",
+                            margin: "12px 0",
+                          }}
+                        >
+                          <div
+                            style={{
+                              width: `${Math.min(
+                                100,
+                                Math.max(0, metric.after / metric.before * 100)
+                              )}%`,
+                              height: "100%",
+                              background: "var(--accent, #ef233c)",
+                              borderRadius: 8,
+                            }}
+                          />
+                        </div>
+
+                        <span
+                          className={
+                            isImproved ? "green-text" : "danger-text"
+                          }
+                        >
+                          {isImproved
+                            ? `${Math.abs(improvement).toFixed(1)}% lower`
+                            : `${Math.abs(improvement).toFixed(1)}% higher`}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
+                <p className="description">
+                  This is the baseline firmware. No previous-version
+                  performance comparison is configured.
+                </p>
+              )}
+            </div>
+
+            <div className="ota-highlights-grid"
+              style={{
+                display: "grid",
+                gridTemplateColumns:
+                  "repeat(auto-fit, minmax(240px, 1fr))",
+                gap: 14,
+                marginTop: 20,
+              }}
+            >
+              <div style={panelStyle}>
+                <p className="section-label">02 / New capabilities</p>
+                <h3>Release highlights</h3>
+                {release.features.map((feature) => (
+                  <p key={feature} style={{ margin: "12px 0" }}>
+                    <span className="green-text">✓ </span>
+                    {feature}
+                  </p>
+                ))}
+              </div>
+
+              <div style={panelStyle}>
+                <p className="section-label">03 / Reliability</p>
+                <h3>Fixes & stability</h3>
+                {release.fixes.map((fix) => (
+                  <p key={fix} style={{ margin: "12px 0" }}>
+                    <span className="green-text">✓ </span>
+                    {fix}
+                  </p>
+                ))}
+              </div>
+            </div>
+          </>
+        ) : (
+          <div style={{ ...panelStyle, marginTop: 18 }}>
+            <h3>Release information unavailable</h3>
+            <p className="description">
+              Add release notes and comparison metrics for {firmwareVersion}
+              to the release configuration.
+            </p>
+          </div>
+        )}
+
+        <p className="description" style={{ marginTop: 18 }}>
+          Demo note: Release notes and performance values are illustrative
+          simulator data, not measurements from a production vehicle.
+        </p>
+      </div>
+      {/* Automatically show the installed v1.1.0 release notes; no button click required. */}
+      {firmwareVersion === "v1.1.0" && (
+        <section className="card ota-auto-release-notes" aria-labelledby="ota-auto-notes-title">
+          <div className="oa-auto-notes-heading">
+            <div>
+              <p className="section-label">Firmware documentation · v1.1.0</p>
+              <h3 id="ota-auto-notes-title">Firmware release notes</h3>
+              <p className="description">
+                Connectivity and telemetry improvements included in the installed release.
+              </p>
+            </div>
+            <span className="available-badge success">Installed</span>
+          </div>
+          <div className="oa-auto-notes-columns">
+            <div className="oa-auto-notes-group">
+              <h4>What's new</h4>
+              <ul>
+                <li>Faster location transmission</li>
+                <li>Location updates every 2 seconds</li>
+                <li>Improved GPS precision</li>
+                <li>Faster telemetry response</li>
+              </ul>
+            </div>
+            <div className="oa-auto-notes-group">
+              <h4>Fixes and stability</h4>
+              <ul>
+                <li>Improved connectivity stability</li>
+                <li>Refined telemetry handling</li>
+              </ul>
+            </div>
+          </div>
+          <p className="oa-auto-notes-disclaimer">
+            Simulator release notes: performance values are illustrative and are not production-vehicle measurements.
+          </p>
+        </section>
+      )}
+
+      <button
+        className="firmware-notes-button ota-notes-action"
+        onClick={async () => {
+          try {
+            const response = await fetch("http://127.0.0.1:8000/api/firmware/notes");
+            if (!response.ok) throw new Error("Could not load firmware notes");
+            const notes = await response.text();
+            setFirmwareNotes(notes);
+            setShowFirmwareNotes(true);
+          } catch (error) {
+            alert(error.message || "Could not load firmware notes");
+          }
+        }}
+      >
+        <Icon name="logs" size={17} />
+        <span>View firmware release notes</span>
+        <Icon name="arrow" size={15} />
+      </button>
+
+      {showFirmwareNotes && (
+        <div
+          className="firmware-modal-overlay"
+          onClick={() => setShowFirmwareNotes(false)}
+        >
+          <section
+            className="firmware-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="firmware-modal-heading"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <header className="firmware-modal-header">
+              <div className="firmware-modal-title">
+                <div className="firmware-file-icon">
+                  <Icon name="logs" size={22} />
+                </div>
+                <div>
+                  <h2 id="firmware-modal-heading">Firmware release notes</h2>
+                  <p>firmware-notes.txt · Release documentation</p>
+                </div>
+              </div>
+              <button
+                className="firmware-modal-close"
+                onClick={() => setShowFirmwareNotes(false)}
+                aria-label="Close firmware notes"
+              >
+                <Icon name="x" size={20} />
+              </button>
+            </header>
+
+            <div className="firmware-modal-body">
+              {firmwareNotes ? (
+                <pre>{firmwareNotes}</pre>
+              ) : (
+                <p className="description">No release notes were returned.</p>
+              )}
+            </div>
+
+            <footer className="firmware-modal-footer">
+              <span><Icon name="shield" size={15} /> OTA release documentation</span>
+              <button
+                className="firmware-modal-done"
+                onClick={() => setShowFirmwareNotes(false)}
+              >
+                Close
+              </button>
+            </footer>
+          </section>
+        </div>
+      )}
+
+      {/* UPDATE INTEGRITY */}
+      <div className="card analytics-card ota-integrity-card" style={{ marginBottom: 18 }}>
+        <div className="card-header">
+          <div>
+            <p className="section-label">04 / Update assurance</p>
+            <h3>Update integrity report</h3>
+          </div>
+          <span className="available-badge muted">
+            {latestSuccess ? "Successful attempt recorded" : "No success recorded"}
+          </span>
+        </div>
+
+        <div
+          style={{
+            display: "grid",
+            gridTemplateColumns:
+              "repeat(auto-fit, minmax(180px, 1fr))",
+            gap: 12,
+            marginTop: 16,
+          }}
+        >
+          {[
+            {
+              title: "Download",
+              detail: latestSuccess ? "Update recorded" : "No success recorded",
+            },
+            {
+              title: "Checksum verification",
+              detail:
+                latestSuccess?.checksumVerified === true
+                  ? "Verified"
+                  : "Verification detail not stored",
+            },
+            {
+              title: "Installation",
+              detail: latestSuccess ? "Success recorded" : "Awaiting successful update",
+            },
+            {
+              title: "Installed version",
+              detail: firmwareVersion,
+            },
+          ].map((item) => (
+            <div key={item.title} style={panelStyle}>
+              <p style={labelStyle}>{item.title}</p>
+              <strong>{item.detail}</strong>
+            </div>
+          ))}
+        </div>
+
+        <p className="description" style={{ marginTop: 14 }}>
+          Verification status is reported only when it is present in the
+          recorded OTA history. A successful update record alone does not
+          prove every integrity check.
+        </p>
+      </div>
+
+      {/* OTA SUMMARY */}
+      <div className="stats-grid analytics-stats ota-summary-stats">
+        <div className="stat-card">
+          <div className="stat-top"><p>Total attempts</p></div>
+          <h3>{total}</h3>
+          <span>Recorded OTA runs</span>
+        </div>
+
+        <div className="stat-card">
+          <div className="stat-top"><p>Successful updates</p></div>
+          <h3>{successful}</h3>
+          <span>Completed successfully</span>
+        </div>
+
+        <div className="stat-card">
+          <div className="stat-top"><p>Failed updates</p></div>
+          <h3>{failed}</h3>
+          <span>Unsuccessful attempts</span>
+        </div>
+
+        <div className="stat-card highlight">
+          <div className="stat-top"><p>Success rate</p></div>
+          <h3>{successRate}%</h3>
+          <span>{successful} of {total} attempts</span>
+        </div>
+      </div>
+
+      {/* FAILURE ANALYSIS */}
+      <div className="dashboard-grid analytics-grid">
+        <div className="card analytics-card">
+          <div className="card-header">
+            <div>
+              <p className="section-label">Reliability monitoring</p>
+              <h3>Failure analysis</h3>
+            </div>
+            <span className="available-badge muted">{failed} failed</span>
+          </div>
+
+          {failureReasons.length === 0 ? (
+            <p className="description">No failed OTA attempts recorded.</p>
+          ) : (
+            <div className="analytics-bars">
+              {failureReasons.map(([reason, count]) => (
+                <div className="analytics-bar-row" key={reason}>
+                  <div className="analytics-bar-label">
+                    <span>{reason.replaceAll("_", " ")}</span>
+                    <strong>{count}</strong>
+                  </div>
+                  <div className="analytics-bar-track">
+                    <div
+                      className="analytics-bar-fill failure"
+                      style={{
+                        width: `${(count / maxFailure) * 100}%`,
+                      }}
+                    />
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <div className="card analytics-card">
+          <div className="card-header">
+            <div>
+              <p className="section-label">Deployment history</p>
+              <h3>Updates by version</h3>
+            </div>
+            <span className="available-badge muted">
+              {versionRows.length} versions
+            </span>
+          </div>
+
+          {versionRows.length === 0 ? (
+            <p className="description">No OTA history recorded yet.</p>
+          ) : (
+            <div className="analytics-bars">
+              {versionRows.map(([version, count]) => (
+                <div className="analytics-bar-row" key={version}>
+                  <div className="analytics-bar-label">
+                    <span>{version}</span>
+                    <strong>{count}</strong>
+                  </div>
+                  <div className="analytics-bar-track">
+                    <div
+                      className="analytics-bar-fill"
+                      style={{
+                        width: `${(count / maxVersion) * 100}%`,
+                      }}
+                    />
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* RECENT UPDATE HISTORY */}
+      <div className="card analytics-card analytics-history">
+        <div className="card-header">
+          <div>
+            <p className="section-label">05 / Audit trail</p>
+            <h3>Recent OTA attempts</h3>
+          </div>
+          <span className="available-badge muted">
+            {Math.min(total, 8)} shown
+          </span>
+        </div>
+
+        {total === 0 ? (
+          <p className="description">No OTA attempts recorded yet.</p>
+        ) : (
+          <div className="log-table">
+            <div className="log-header">
+              <span>Time</span>
+              <span>Firmware</span>
+              <span>Result</span>
+            </div>
+            {otaHistory.slice(0, 8).map((record) => (
+              <div className="log-row" key={record.id}>
+                <span>{record.time || "—"}</span>
+                <strong>{record.version || "Unknown"}</strong>
+                <span
+                  className={`chip ${(record.result || "unknown").toLowerCase()}`}
+                >
+                  {record.result || "Unknown"}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </section>
   );
 }
 
@@ -1074,27 +1651,44 @@ function EventLogs() {
   const [eventLogs, setEventLogs] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [clearing, setClearing] = useState(false);
+  const [notice, setNotice] = useState("");
+
+  const loadEvents = async () => {
+    try {
+      const response = await fetch("http://127.0.0.1:8000/api/events");
+      if (!response.ok) throw new Error("Could not load backend events");
+      const data = await response.json();
+      setEventLogs(data);
+      setError("");
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleClearEvents = async () => {
+    if (!window.confirm("Clear all event logs? OTA update history, firmware, and vehicle data will remain unchanged.")) return;
+    setClearing(true);
+    setNotice("");
+    try {
+      const response = await fetch("http://127.0.0.1:8000/api/events", { method: "DELETE" });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.detail || "Could not clear event logs");
+      setEventLogs([]);
+      setFilter("All");
+      setNotice(`${result.deleted_count ?? 0} event logs cleared.`);
+      setError("");
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setClearing(false);
+    }
+  };
 
   useEffect(() => {
-    const fetchEvents = async () => {
-      try {
-        const response = await fetch("http://127.0.0.1:8000/api/events");
-
-        if (!response.ok) {
-          throw new Error("Could not load backend events");
-        }
-
-        const data = await response.json();
-        setEventLogs(data);
-        setError("");
-      } catch (err) {
-        setError(err.message);
-      } finally {
-        setLoading(false);
-      }
-    };
-
-    fetchEvents();
+    loadEvents();
   }, []);
 
   const visibleLogs =
@@ -1109,8 +1703,21 @@ function EventLogs() {
             <h3>Event logs</h3>
           </div>
 
-          <span className="available-badge muted">{eventLogs.length} events</span>
+          <div className="event-log-actions">
+            <span className="available-badge muted">{eventLogs.length} events</span>
+            <button
+              type="button"
+              className="clear-event-logs"
+              onClick={handleClearEvents}
+              disabled={clearing || loading || eventLogs.length === 0}
+              title="Delete event logs only; OTA update history is preserved"
+            >
+              {clearing ? "Clearing..." : "Clear logs"}
+            </button>
+          </div>
         </div>
+
+        {notice && <p className="event-log-notice" role="status">{notice}</p>}
 
         <div className="filters">
           {FILTERS.map((item) => (
@@ -1145,13 +1752,11 @@ function EventLogs() {
 
           {!loading && !error && visibleLogs.map((log) => (
             <LogRow
-  key={log.id}
-  time={new Date(log.timestamp + "Z").toLocaleString("en-IN", {
-    timeZone: "Asia/Kolkata",
-  })}
-  event={log.event}
-  status={log.status}
-/>
+              key={log.id}
+              time={new Date(log.timestamp).toLocaleString()}
+              event={log.event}
+              status={log.status}
+            />
           ))}
         </div>
       </div>

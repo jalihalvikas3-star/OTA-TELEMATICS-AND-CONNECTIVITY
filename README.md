@@ -190,3 +190,4 @@ The project does not require physical vehicle hardware.
 The OTA Telematics and Connectivity simulator demonstrates how firmware updates can be managed remotely in Software-Defined Vehicles.
 
 It provides a practical understanding of firmware integrity verification, update monitoring, failure handling, and rollback mechanisms through a web-based application.
+# OTA-TELEMATICS-AND-CONNECTIVITY
